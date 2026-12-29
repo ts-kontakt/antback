@@ -1,16 +1,14 @@
-import gc
 import time
 import os
 import pandas as pd
-import antback2  as ab
+import antback as ab
 
 
 def bench_repeated(func, *args, repeats=10, warmup=2, **kwargs):
     """
     Median-of-N repeated-trial timing. Discards `warmup` cold-start calls,
-    disables GC during each timed call (so a collection pause can't land on
-    one call by chance), returns the last call's result plus the sorted
-    list of timings so you can see min/max spread, not just the median.
+    returns the last call's result plus the sorted list of timings so you
+    can see min/max spread, not just the median.
     Use this for anything with NO JIT/compilation step (antback qualifies).
     For vectorbt, use bench_first_vs_steady_state below instead -- see why
     in main().
@@ -18,12 +16,9 @@ def bench_repeated(func, *args, repeats=10, warmup=2, **kwargs):
     times = []
     result = None
     for i in range(repeats + warmup):
-        # gc.collect()
-        # gc.disable()
         t0 = time.perf_counter()
         result = func(*args, **kwargs)
         t1 = time.perf_counter()
-        # gc.enable()
         if i >= warmup:
             times.append(t1 - t0)
     times.sort()
@@ -34,7 +29,7 @@ def bench_first_vs_steady_state(func, *args, repeats=10, **kwargs):
     """
     For JIT-compiled code (vectorbt/Numba): the first call in a process pays
     compilation, every later call in the SAME process is fast. Discarding
-    the first call the way the original scriptinstall -U "vectorbt[rust] did only tells you the
+    the first call the way the original script did only tells you the
     steady-state number -- it silently assumes you keep the process alive
     across many calls. This reports both, explicitly, so you can pick the
     number that matches how you'll actually run this.
@@ -70,7 +65,7 @@ def backtest_sma_cross(rows, sym, fast=40, slow=60):
 
         if acct.position:
             pos_type = acct.position[-1]
-   
+
             if sig != pos_type and (sig == "long" or sig == "short"):
                 acct.process("close", sym, dt, price,
                              log_msg="reverse position")
@@ -89,7 +84,7 @@ def show_vbt_perf(port):
     eq = port.value()
     start = eq.index[0].strftime("%Y-%m-%d")
     end = eq.index[-1].strftime("%Y-%m-%d")
-    
+
     dd_pct = eq.cummax().sub(eq).div(eq.cummax())
     trough = dd_pct.idxmax()
     peak_window = eq.loc[:trough]

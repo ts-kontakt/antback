@@ -15,8 +15,8 @@ def backtest_sma(data, symbol, fast=20, slow=50):
         price_hist = prices.values()
         signal = "update"
         
-        # Check if we have enough data (RollingArray is fixed size)
-        if np.count_nonzero(price_hist) == slow:
+        # Check if we have enough data (window grows 0..slow during warm-up)
+        if len(price_hist) >= slow:
             fast_ma = np.mean(price_hist[-fast:])
             slow_ma = np.mean(price_hist[-slow:])
             
