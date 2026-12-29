@@ -66,7 +66,7 @@ from .utils import (  # noqa: F401
     excel_report,
 )
 
-__version__ = "0.1.3"
+__version__ = "0.1.6"
 
 __all__ = [
     "Portfolio",

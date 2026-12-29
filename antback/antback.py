@@ -326,14 +326,26 @@ class Portfolio:
         return total
 
     def get_tradelist(self):
-        """Returns DataFrame of all trades."""
+        """Returns DataFrame of all trades.
+
+        Display order: OPEN positions first, then closed trades; each block
+        sorted newest -> oldest (close_date, then open_date). The old
+        close_date-ascending order put open trades at the very bottom; the
+        open group is carried by a temporary flag so the returned columns
+        stay exactly TradeResult._fields.
+        """
         closed_trades = [trade_result(trade, self.fees) for trade in self.trades]
         open_trades = self.get_open_positions()["open_trades"]
 
-        all_trades = closed_trades + open_trades
+        all_trades = open_trades + closed_trades
         df = pd.DataFrame(all_trades, columns=TradeResult._fields)
-        df = df.sort_values("close_date").reset_index(drop=True)
-        return df
+        if df.empty:
+            return df
+        df["_open"] = [True] * len(open_trades) + [False] * len(closed_trades)
+        df = df.sort_values(
+            ["_open", "close_date", "open_date"], ascending=[False, False, False]
+        ).drop(columns="_open")
+        return df.reset_index(drop=True)
 
     def has_position(self, ticker):
         """Check if ticker is in current positions."""
@@ -384,10 +396,12 @@ class Portfolio:
     def stats_trades(self):
         return utils.analyze_trades(self.get_tradelist(), show=False)
 
-    def full_report(self, kind="html", outfile="report.html", title="Portfolio report"):
+    def full_report(self, kind="html", outfile="report.html", title="Portfolio report",
+                    strategy_descr=None):
         if kind == "excel":
             return utils.excel_report(self, title=title)
-        return utils.html_report(self, outfile=outfile, title=title)
+        return utils.html_report(self, outfile=outfile, title=title,
+                                 strategy_descr=strategy_descr)
 
     def basic_report(self, show=True):
         return utils.summary(self, show=show)

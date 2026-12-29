@@ -2,7 +2,9 @@
 # coding=utf-8
 import datetime as dtm
 import math
+import re
 from collections import defaultdict, deque
+from html import escape
 from pprint import pprint
 
 import numpy as np
@@ -306,20 +308,26 @@ class Candle:
 
 def new_cross_func_np():
     """Returns a stateful function that detects series crosses."""
-    prev_cmp = None
+    # Last non-zero relation: -1 below, 1 above, None initial/invalid.
+    # Equality keeps this state, so a cross passing through equality
+    # (below -> equal -> above) is not lost.
+    last_side = None
 
     def cross(active, passive):
-        nonlocal prev_cmp
+        nonlocal last_side
         if np.isnan(active) or np.isnan(passive) or passive == 0:
-            prev_cmp = None
+            last_side = None
             return None
 
         diff = active - passive
-        cur = np.sign(diff) if diff != 0 else None
-        prev = prev_cmp
-        prev_cmp = cur
+        if diff == 0:
+            return None
+        cur = 1 if diff > 0 else -1
 
-        if prev is None or cur is None or cur == prev:
+        prev = last_side
+        last_side = cur
+
+        if prev is None or cur == prev:
             return None
         return "up" if cur > prev else "down"
 
@@ -333,30 +341,34 @@ def new_cross_func():
     # State representation:
     # -1: active series is below passive series
     #  1: active series is above passive series
-    # None: series are equal, or the state is invalid/initial
-    prev_state = None
+    # None: the state is invalid/initial
+    # Equality keeps the last non-zero state, so a cross passing through
+    # equality (below -> equal -> above) is not lost.
+    last_state = None
 
     def cross(active, passive):
-        nonlocal prev_state
+        nonlocal last_state
         #  Reset state for invalid inputs. The check `val != val` is a
         #    fast, standard way to detect if a value is NaN (Not a Number).
         if active is None or passive is None or (active != active) or (passive != passive) or passive == 0:
-            prev_state = None
+            last_state = None
             return None
 
-        current_state = 1 if active > passive else -1 if active < passive else None
+        if active == passive:
+            return None
+        current_state = 1 if active > passive else -1
 
-        last_state = prev_state
-        prev_state = current_state
+        prev_state = last_state
+        last_state = current_state
 
-        # A cross occurs only if the last state and current state are valid
-        # (not None) and different from each other.
-        if last_state is None or current_state is None or current_state == last_state:
+        # A cross occurs only if the previous state is known and differs
+        # from the current one.
+        if prev_state is None or current_state == prev_state:
             return None
 
-        # If current_state > last_state, it must be 1 > -1, meaning a cross "up".
+        # If current_state > prev_state, it must be 1 > -1, meaning a cross "up".
         # Otherwise, it must be -1 < 1, meaning a cross "down".
-        return "up" if current_state > last_state else "down"
+        return "up" if current_state > prev_state else "down"
 
     return cross
 
@@ -918,6 +930,12 @@ def analyze_trades(trades: pd.DataFrame, show: bool = True):
     df = trades.copy()
     df["open_date"] = pd.to_datetime(df["open_date"])
     df["close_date"] = pd.to_datetime(df["close_date"])
+    # get_tradelist() returns a DISPLAY order (open positions first, newest ->
+    # oldest). The streak stats below walk the rows in order (find_longest_
+    # streaks_vectorized groups consecutive signs), so restore the chronological
+    # close_date order the old ascending tradelist used to provide. Stable sort
+    # keeps the tie order (same close date) of the incoming frame.
+    df = df.sort_values("close_date", kind="mergesort")
     df["date"] = df["open_date"].dt.normalize()
     df.set_index("date", inplace=True)
 
@@ -1016,7 +1034,7 @@ def analyze_trades(trades: pd.DataFrame, show: bool = True):
             avg_win = pos_profits.mean()
             avg_loss = pos_losses.mean()
             results.append(
-                f"{pos_type.capitalize()}: PF: {pos_profit_factor:.2f}, Avg win: {
+                f"{pos_type.capitalize()}: PF: {pos_profit_factor:.2f},<br/> Avg win: {
                     avg_win:.2f}, Avg loss: {avg_loss:.2f}"
             )
 
@@ -1025,36 +1043,43 @@ def analyze_trades(trades: pd.DataFrame, show: bool = True):
     return pd.DataFrame(results, columns=["Trading Statistics"])
 
 
+def _period_capital_stats(cleaned_equity_data, starting_capital, freq_setting, date_fmt):
+    """Build [label, return %, net_return] rows from the equity `capital` curve.
+
+    Each period is measured from the PREVIOUS period's closing capital
+    (starting_capital for the first period), so the change between the last
+    sample of one period and the first sample of the next is not lost and the
+    rows sum up to capital_end - starting_capital. Unrealized profit of open
+    positions is included through the mark-to-market capital.
+    """
+    period_end = cleaned_equity_data.capital.resample(freq_setting).last()
+    if period_end.empty:
+        return []
+
+    prev_capital = period_end.shift(1)
+    prev_capital.iloc[0] = starting_capital
+
+    period_net_returns = (period_end - prev_capital).round(2)
+    period_returns = ((period_end / prev_capital - 1) * 100).round(2)
+
+    rows = []
+    for date_index, capital_return, net_return in zip(
+        period_end.index, period_returns.values, period_net_returns.values
+    ):
+        # The trailing " " in labels is retained from the original code.
+        rows.append([date_index.strftime(date_fmt) + " ", capital_return, net_return])
+    return rows
+
+
 def get_year_stats_p(portfolio):
-    """Generate yearly statistics."""
+    """Generate yearly statistics (always yearly periods, even under 1 year)."""
     equity_data = portfolio.get_equity()
-    cleaned_equity_data = equity_data.drop(["date_obj"], axis=1)
+    equity_data.index = pd.to_datetime(equity_data.index)
+    cleaned_equity_data = equity_data.drop(["date_obj"], axis=1, errors="ignore")
 
-    trade_data = portfolio.get_tradelist()
-    trade_data["year"] = trade_data.close_date.apply(
-        lambda x: str(x)[:4] if pd.notna(x) and len(str(x)) >= 4 else None
+    combined_yearly_stats = _period_capital_stats(
+        cleaned_equity_data, portfolio.starting_capital, "YE", "%Y"
     )
-
-    yearly_capital_returns = (
-        cleaned_equity_data.capital.groupby(pd.Grouper(freq="YE"))
-        .apply(lambda group: pct_diff(group.iloc[0], group.iloc[-1]))
-        .round(2)
-    )
-
-    year_return_pairs = list(
-        zip(
-            [str(date_index)[:4] for date_index in yearly_capital_returns.index],
-            yearly_capital_returns.values,
-        )
-    )
-
-    yearly_trade_profits = trade_data.groupby("year").net_profit.sum().to_dict()
-
-    combined_yearly_stats = []
-    for year_str, capital_return in year_return_pairs:
-        trade_profit = yearly_trade_profits.get(year_str, 0)
-        combined_yearly_stats.append([year_str + " ", capital_return, trade_profit])
-
     return pd.DataFrame(combined_yearly_stats, columns=["year", "return", "net_return"])
 
 
@@ -1084,50 +1109,13 @@ def get_year_stats(portfolio):
         date_fmt = "%Y"  # Format: 2023
         col_name = "year"
 
-    # 3. Calculate Capital Returns (Dynamic Frequency)
-    # Note: Assuming pct_diff is defined elsewhere. If not, use: lambda x, y:
-    # (y - x) / x * 100
-    period_capital_returns = (
-        cleaned_equity_data.capital.groupby(pd.Grouper(freq=freq_setting))
-        .apply(
-            lambda group: (
-                pct_diff(group.iloc[0], group.iloc[-1]) if len(group) > 0 else 0.0
-            )
-        )
-        .round(2)
+    # 3. Period returns (dynamic frequency), measured from the previous
+    # period's closing capital -- see _period_capital_stats.
+    combined_stats = _period_capital_stats(
+        cleaned_equity_data, portfolio.starting_capital, freq_setting, date_fmt
     )
 
-    # 4. Net return in currency, from the same equity curve as the % row
-    # (end-of-year capital minus start-of-year capital), so both rows agree
-    # by construction.
-    period_net_returns = (
-        cleaned_equity_data.capital.groupby(pd.Grouper(freq=freq_setting))
-        .apply(
-            lambda group: (
-                group.iloc[-1] - group.iloc[0] if len(group) > 0 else 0.0
-            )
-        )
-        .round(2)
-    )
-
-    # 5. Combine Data
-    period_return_pairs = list(
-        zip(
-            [
-                date_index.strftime(date_fmt)
-                for date_index in period_capital_returns.index
-            ],
-            period_capital_returns.values,
-            period_net_returns.values,
-        )
-    )
-
-    combined_stats = []
-    for date_str, capital_return, net_return in period_return_pairs:
-        # Retaining the " " from original code, though usually cleaner to remove it
-        combined_stats.append([date_str + " ", capital_return, net_return])
-
-    # 6. Return Result
+    # 4. Return Result
     return pd.DataFrame(combined_stats, columns=[col_name, "return", "net_return"])
 
 
@@ -1161,12 +1149,133 @@ def render_year_table(portfolio, last_n=20):
     return h4 + pivoted.to_html(classes=["pure-table-right"], escape=False, border=0)
 
 
-def html_report(portfolio, outfile="portfolio-report.html", title="Account report"):
+# ── Top cards (Metric / Trading statistics) ─────────────────────────────
+# The report's top row is styled after report_mockup.html: labels lose the
+# trailing ':' and the ' (%)' unit hint and their mid-label capitals are
+# lowered, 'Max DD start' keeps only the date, 'Avg trade duration' drops
+# the minutes, and the Date range row moves into the chart-card header.
+_MID_LABEL_CAPITAL = re.compile(r"(?!^)\b([A-Z])(?=[a-z])")
+_PCT_UNIT = re.compile(r"\s*\(%\)")
+_DURATION_MINUTES = re.compile(r"\s*\d+m\b.*$")
+_CLOCK_SUFFIX = re.compile(r" \d\d:\d\d(:\d\d)?")
+_STATS_BREAK = re.compile(r"<br\s*/?>")
+# A comma followed by another 'label:' starts a new pair on the same line
+# ('Avg win: 5180.40, Avg loss: -8627.72' -> two rows). Thousands separators
+# ('1,234.56') have no colon after the comma and stay untouched.
+_STATS_PAIR = re.compile(r",\s*(?=[A-Za-z][A-Za-z /]*:)")
+PERIOD_SEP = " \u2013 "   # en dash, matches the mockup's ' – '
+
+
+def _card_label(text):
+    """Top-card label: no trailing ':', no ' (%)', mid-label words lowered
+    ('Total Return (%)' -> 'Total return', 'Max. Drawdown Start:' ->
+    'Max. Drawdown start')."""
+    label = _PCT_UNIT.sub("", str(text).strip().rstrip(":"))
+    return _MID_LABEL_CAPITAL.sub(lambda m: m.group(1).lower(), label)
+
+
+def _card_row(label, value):
+    """One top-card row with the mockup's precision tweaks:
+    - the drawdown-start row becomes 'Max DD start' and shows the DATE only
+      ('2021-12-09', no HH:MM:SS);
+    - 'Avg trade duration' loses the minutes part when days/hours lead
+      ('46d 11h 45m' -> '46d 11h'); sub-hour durations keep their minutes.
+    """
+    label = _card_label(label)
+    value = str(value)
+    if re.search(r"drawdown start", label, re.IGNORECASE):
+        return "Max DD start", _CLOCK_SUFFIX.sub("", value, count=1)
+    if re.search(r"trade duration", label, re.IGNORECASE):
+        shortened = _DURATION_MINUTES.sub("", value)
+        return label, shortened or value
+    return label, value
+
+
+def _metric_rows(base_stats):
+    """basic_report pairs -> (metric rows, period).
+
+    Values keep the report formatting (format_spans colours and the
+    zero-fee marker); the Date range row is lifted into the chart-card
+    header as 'YYYY-MM-DD – YYYY-MM-DD' and dropped from the table.
+    """
+    rows = []
+    period = ""
+    for metric, val in base_stats:
+        val = format_spans(str(val))
+        if "fees" in metric.lower():
+            if pd.to_numeric(val.replace("%", "").replace(",", "")) == 0:
+                val = '<span class="negative">0.0</span> '
+        if str(metric).strip().lower().startswith("date range"):
+            dates = re.findall(r"\d{4}-\d\d-\d\d", str(val))
+            period = PERIOD_SEP.join(dates)
+            continue
+        rows.append(_card_row(metric, val))
+    return rows, period
+
+
+def _stats_rows(stats_df):
+    """stats_trades() frame -> (label, value) rows.
+
+    analyze_trades packs entries like 'Total days: 393<br/>Trading days:
+    45 (11%)' into one cell and puts several pairs on one line for the
+    position-type stats ('Avg win: 5180.40, Avg loss: -8627.72'); the card
+    gives every 'label: value' pair its own row, exactly like the mockup did
+    in the browser. A nested label ('Long: PF: 1.20') folds into
+    'Long PF' so the value column stays a plain number and the rows stay
+    narrow enough for the fixed-width card.
+    """
+    rows = []
+    for cell in stats_df.iloc[:, 0].astype(str):
+        for chunk in _STATS_BREAK.split(cell):
+            for piece in _STATS_PAIR.split(chunk):
+                piece = piece.strip().rstrip(",").strip()
+                name, sep, value = piece.partition(":")
+                if sep and name.strip():
+                    name = name.strip()
+                    value = value.strip()
+                    if ":" in value:
+                        inner_name, _, inner_value = value.partition(":")
+                        name = f"{name} {inner_name.strip()}".strip()
+                        value = inner_value.strip()
+                    rows.append(_card_row(name, value))
+    return rows
+
+
+def _card_table_html(rows):
+    """A top-card table (label th + value td per row).
+
+    The wrapper lets the Trading statistics card scroll inside a height
+    capped to the Metric card (see .stats-scroll-card in antreport_templ.htm)
+    without changing the table markup itself.
+    """
+    body = "".join(
+        f'<tr><th scope="row">{label}</th><td>{value}</td></tr>'
+        for label, value in rows
+    )
+    return (
+        f'<div class="stats-table-wrap"><table><tbody>{body}</tbody></table></div>'
+    )
+
+
+def html_report(portfolio, outfile="portfolio-report.html", title="Account report",
+                strategy_descr=None):
     import json
     import os
     import sys
 
     """Generate HTML report of portfolio performance and trades."""
+    if strategy_descr is not None and not isinstance(strategy_descr, str):
+        raise TypeError("strategy_descr must be a string or None")
+
+    description_html = ""
+    if strategy_descr:
+        description_html = (
+            '\n<details class="strategy-details">\n'
+            '    <summary>Strategy description</summary>\n'
+            f'    <pre class="strategy-description">{escape(strategy_descr)}</pre>\n'
+            '</details>'
+        )
+
     try:
         import df2tables as df2t
     except ModuleNotFoundError:
@@ -1190,34 +1299,35 @@ def html_report(portfolio, outfile="portfolio-report.html", title="Account repor
             subprocess.call([opener, filename])
 
     # Generate basic metrics
-
     base_stats = portfolio.basic_report(show=False)
     if not base_stats:
         base_stats = []
 
-    base_stats_fmt = []
-    dates_sep = " : "
-    for metric, val in base_stats:
-        if dates_sep in val:
-            val = val.replace(dates_sep, "<br/>")
-        val = format_spans(str(val))
-        if "fees" in metric.lower():
-            if pd.to_numeric(val.replace("%", "").replace(",", "")) == 0:
-                val = '<span class="negative">0.0</span> '
-
-        base_stats_fmt.append((metric, val))
-
-    metrics_df = pd.DataFrame(base_stats_fmt, columns=["Metric", "Value"])
-    # CSS class for tables
-    pure_table = "pure-table"
-
-    trade_stats = portfolio.stats_trades().to_html(
-        classes=[pure_table], index=False, border=0, escape=False
-    )
+    # Top cards (report_mockup.html): cleaned labels, the Date range lifted
+    # into the chart-card header and the Trading Statistics column split
+    # into one label/value row per chunk.
+    metric_rows, period = _metric_rows(base_stats)
+    stats_rows = _stats_rows(portfolio.stats_trades())
     # Prepare trades data
     trades_df = portfolio.get_tradelist()
     trades_df["open_date"] = trades_df["open_date"].map(datetime_to_str)
     trades_df["close_date"] = trades_df["close_date"].map(datetime_to_str)
+    # Open trades: trade_result(opened=True) marks the row with log_msg
+    # '*opened' and its close_date is only the LAST VALUATION date, not a real
+    # exit. Two report markers ride in the cells: span.antback-open-date
+    # around the close date (the stylesheet greys that cell out - disabled
+    # look) and span.antback-open-badge around the '*opened' label (teal tag
+    # background). The row-scoped CSS (teal ticker cell) keys off the date
+    # marker with :has() because df2tables has no row-class hook. HTML in a
+    # cell is rendered as markup by DataTables (same mechanism the
+    # format_negatives spans rely on); copy/export strips the tags.
+    open_mask = trades_df["log_msg"] == "*opened"
+    trades_df.loc[open_mask, "close_date"] = trades_df.loc[
+        open_mask, "close_date"
+    ].map(lambda value: f'<span class="antback-open-date">{value}</span>')
+    trades_df.loc[open_mask, "log_msg"] = (
+        '<span class="antback-open-badge">*opened</span>'
+    )
 
     # Prepare chart data
     equity_data = portfolio.get_equity().capital
@@ -1240,24 +1350,20 @@ def html_report(portfolio, outfile="portfolio-report.html", title="Account repor
             trades_df,
             format_negatives=["net_profit", "profit_pct", "gross_profit"],
             js_opts=custom_config_opts,
+            render_opts={"table_theme": "narrow"},
             add_scripts=True,
         )
 
     # Template data
     data = {
-        "basic_report": metrics_df.reset_index(drop=True)
-        .to_html(
-            index=False,
-            border=0,
-            classes=[pure_table],
-            escape=False,
-        )
-        .replace("<table ", '<table style="" '),
+        "basic_report": _card_table_html(metric_rows),
         "trades": trades_table,
-        "trades_stats": trade_stats,
+        "trades_stats": _card_table_html(stats_rows),
+        "period": period,
         "real_dates": json.dumps(chart_x),
         "real_values": json.dumps(chart_y),
         "report_title": title,
+        "strategy_description": description_html,
         "generate_jsdata": "// generate_jsdata function",
     }
 

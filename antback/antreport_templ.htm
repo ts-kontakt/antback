@@ -4,7 +4,13 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Antback Trading Dashboard</title>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/pure/3.0.0/pure-min.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/pure/3.1.0/pure-min.css">
+    <!-- Report UI face: IBM Plex Sans from Google Fonts, weights 400 (body)
+         and 600 (headings/bold - same two weights the df2tables theme
+         webfonts request). Offline the stack falls back to system faces. -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&display=swap">
     <!-- No DataTables assets here on purpose: the trades table fragment
          (df2tables render_inline(..., add_scripts=True)) carries its own
          current-version CSS/JS bundle, so this template never pins them. -->
@@ -15,7 +21,11 @@
         color: #24292f;
         font-size: 0.875rem;
         line-height: 1.4;
-        font-family: "Helvetica Neue", Arial, sans-serif;
+        /* IBM Plex Sans (Google Fonts, linked above), then per-OS fallbacks:
+           Helvetica Neue (macOS), Arial (Windows/macOS), Liberation Sans
+           (Linux, Arial-metric), DejaVu Sans (Linux), generic sans-serif. */
+        font-family: "IBM Plex Sans", "Helvetica Neue", Arial,
+                     "Liberation Sans", "DejaVu Sans", sans-serif;
         -webkit-font-smoothing: antialiased;
         -moz-osx-font-smoothing: grayscale;
         text-rendering: optimizeLegibility;
@@ -72,13 +82,23 @@
     .pure-table-right th { text-align: right; }
 
     /* ===== DATATABLES STYLES ===== */
+    /* Font family only: a df2tables theme (df2t-theme-*) must be able to set
+       the cell face - this rule beats the theme's table-level font-family on
+       specificity, so pinning one here would silently defeat the theme. */
     table.dataTable tbody td {
-        font-family: 'Arial', 'Helvetica Neue', Helvetica, sans-serif;
         white-space: nowrap;
     }
 
     table.dataTable thead td {
         padding: 0.1rem 0px 0.1rem 0.4rem !important;
+        /* Vertical separators in the header: the df2tables page template
+           draws them with 'border-width: 0 1px 0 0' on thead td, but the
+           render_inline fragment carries only FRAGMENT_CSS + theme CSS -
+           neither paints the head cells, so the body's column border
+           (theme's --df2t-line, border-left on tbody td) stopped at the
+           header. Same right rule here, in the theme's own line colour, so
+           the column border runs unbroken through the head. */
+        border-right: 1px solid var(--df2t-line, #e2e8f0);
     }
 
     table.dataTable.display tbody td span { float: right; }
@@ -95,11 +115,49 @@
         line-height: normal;
     }
 
-    /* DataTables 3 adds its own sort arrows (div.dt-column-order) to every
-       header cell - hidden so columns keep the DataTables 2 width (the
-       ColumnControl order button is the visible sort control). */
-    table.dataTable .dt-column-order {
-        display: none;
+    /* DataTables 3 draws its own sort arrows (div.dt-column-order, ::before /
+       ::after triangles) inside every orderable header cell. They ARE the
+       sort control of the table: df2tables no longer puts an "order" button
+       into the columnControl list (a duplicate), so the arrows must stay
+       visible. Width/layout is DataTables' own (--dt-order-arrow-width plus
+       the header flex gap, see the df2tables theme header contract). */
+
+    /* Open trades (utils.html_report marks them: close_date wrapped in
+       span.antback-open-date, log_msg in span.antback-open-badge):
+       - the close date is not a real exit yet (only the last valuation
+         date) -> disabled look on THAT CELL ONLY (not the whole row):
+         Carbon field-disabled background #f4f4f4 + Carbon text-disabled
+         rgba(22,22,22,.25), and the :hover variant pins the cell so it
+         never repaints on row hover (Carbon: disabled has no hover state).
+       - the ticker cell and the '*opened' text instead carry the SAME Carbon
+         Teal-10 #d9fbfb: the ticker cell background and the small tag-like
+         inline highlight behind the '*opened' label.
+       The row markers are selected with :has() because df2tables has no
+       row/cell-class hook; the selectors repeat the narrow theme class
+       (plus :nth-child(even) / :hover) to outrank the theme's own zebra and
+       hover backgrounds. float:none undoes the generic 'tbody td span'
+       right-float below (meant for numeric format spans), keeping the
+       values left-aligned like every other text cell. */
+    table.dataTable.df2t-theme-narrow tbody td:has(.antback-open-date),
+    table.dataTable.df2t-theme-narrow tbody tr:nth-child(even) td:has(.antback-open-date),
+    table.dataTable.df2t-theme-narrow tbody tr:hover td:has(.antback-open-date) {
+        background: #f4f4f4;
+    }
+    table.dataTable.df2t-theme-narrow tbody tr:has(.antback-open-date) td:first-child,
+    table.dataTable.df2t-theme-narrow tbody tr:nth-child(even):has(.antback-open-date) td:first-child,
+    table.dataTable.df2t-theme-narrow tbody tr:has(.antback-open-date):hover td:first-child {
+        background: #d9fbfb;
+    }
+    table.dataTable tbody td span.antback-open-date {
+        float: none;
+        color: rgba(22, 22, 22, 0.25);
+    }
+    table.dataTable tbody td span.antback-open-badge {
+        float: none;
+        background: #d9fbfb;
+        color: #161616;
+        padding: 1px 4px;
+        border-radius: 2px;
     }
 
     .dt-length { font-size: 9pt; }
@@ -154,58 +212,130 @@
         border-bottom: 1px solid #d1d5da;
     }
 
-    /* ===== STATS + CHART FLEX ROW ===== */
-    .stats-tables {
+    /* ===== TOP CARDS: Metric / Trading statistics / Equity and drawdown =====
+       Carbon-style "Lines" variant taken from report_mockup.html:
+       a 3-column grid (two 19rem data cards + the chart card taking the
+       remaining >= half of the row), a 2px black rule on top of every card,
+       hairline row rules, tabular numerals, muted labels (#525252) and
+       right-aligned values. The first two cards are plain th/td tables built
+       by utils.html_report; the third hosts the ECharts equity/drawdown
+       chart (absolutely positioned so it fills the plot area). */
+    .stats-cards {
+        display: grid;
+        /* Fixed 19rem data columns, NOT minmax(0, 19rem): the nowrap tables
+           cannot shrink below their content, so a squeezed track let the
+           table spill over into the next card. Below 1500px the media query
+           further down switches to minmax(0, 19rem) data columns plus a
+           22rem minimum chart column: the data columns shrink only as much
+           as needed to keep all three cards in one row. */
+        grid-template-columns: repeat(2, 19rem) minmax(50%, 1fr);
+        column-gap: 40px;
+        row-gap: 16px;
+        color: #161616;
+        font-size: 14px;
+        font-variant-numeric: tabular-nums;
+        /* The gap to the "Returns" heading is the h4's own margin-top (same
+           24px as above "Trades"): no extra bottom margin here, so both
+           section-heading gaps match and stay compact. */
+        margin-bottom: 0;
+    }
+
+    .stats-cards section {
         display: flex;
-        flex-wrap: nowrap;
-        gap: 1em;
-        align-items: stretch;
-        width: 100%;
-        max-width: 120rem;
-        justify-content: flex-start; /* left-align the cards */
-        max-height: 70vh;
-        overflow-x: auto;
+        flex-direction: column;
+        min-width: 0;
+        border-top: 2px solid #161616;
     }
 
-    /* Tables shrink-wrap to their content; 29rem is now only a hard cap,
-       not a forced width. 2 tables at cap ≈ half of FHD. */
-    .stats-tables > table {
-        flex: 0 0 auto;              /* natural size, don't grow, don't shrink */
-        width: fit-content;          /* width = content width */
-        max-width: 29rem;            /* never wider — protects huge monitors
-                                        and long Metric-table rows */
-    }
-
-    /* Metric column: never wrap */
-    .stats-tables > table th:first-child,
-    .stats-tables > table td:first-child {
+    .stats-cards header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        height: 40px;
+        padding: 0 10px;
+        font-weight: 600;
         white-space: nowrap;
     }
 
-    /* Single-cell rows (Trading Statistics): wrap instead of overflowing
-       if a line ever exceeds the 29rem cap */
-    .stats-tables > table td:only-child {
-        white-space: normal;
+    .stats-cards header span {
+        font-weight: 400;
+        color: #525252;
     }
 
-    .stats-tables > .card.chart-card {
-        flex: 1 1 auto;
-        min-width: 29rem;
-        max-width: 58rem;            /* at most 2× a single table card (29rem) */
-        padding-right: 1em;
+    .stats-cards table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 14px;
+    }
+
+    .stats-cards th,
+    .stats-cards td {
+        height: 30px;
+        padding: 0 10px;
+        white-space: nowrap;
+        line-height: 1;
+        border-top: 1px solid #e0e0e0;
+    }
+
+    .stats-cards th {
+        text-align: left;
+        font-weight: 400;
+        color: #525252;
+    }
+
+    .stats-cards td { text-align: right; }
+
+    /* Carbon positive/negative, scoped to the cards */
+    .stats-cards .positive { color: #198038; }
+    .stats-cards .negative { color: #da1e28; }
+
+    .stats-cards .plot {
+        flex: 1;
+        position: relative;
+        min-height: 360px;
+        border-top: 1px solid #e0e0e0;
+    }
+
+    /* The Trading statistics card never grows the top row: the row height
+       is set by the Metric card (the chart stretches to the same height),
+       and the rows that do not fit scroll inside this card. The header
+       stays fixed at the top of the card. */
+    .stats-cards .stats-scroll-card {
+        position: relative;
         overflow: hidden;
     }
 
-
-
-    /* ===== CHART ===== */
-    .chart-container {
-        width: 100%;
-        height: 100%;
-        min-height: 320px;
-        background: white;
-        border: 1px solid #ccc;
+    .stats-cards .stats-scroll-card .stats-table-wrap {
+        position: absolute;
+        top: 40px;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        overflow-x: hidden;
+        overflow-y: auto;
+        scrollbar-width: thin;
     }
+
+    .stats-cards .chart-container {
+        position: absolute !important;
+        inset: 0;
+        height: auto !important;
+        min-height: 0;
+        border: 0;
+        background: none;
+    }
+
+    /* Lines variant: the row rules run edge to edge (no horizontal cell
+       padding) */
+    .stats-cards header,
+    .stats-cards th,
+    .stats-cards td {
+        padding-left: 0;
+        padding-right: 0;
+    }
+
+    .top-row .card { overflow: visible; }
 
     .trades-table-container {
         display: flow-root;
@@ -289,34 +419,161 @@ div.dt-container {
         cursor: pointer;
     }
 
-    /* ===== RESPONSIVE ===== */
-    @media (max-width: 1200px) {
-        .stats-tables { max-height: 80vh; }
+    /* ===== RESPONSIVE (top cards) ===== */
+    @media (max-width: 1180px) {
+        .stats-cards table,
+        .stats-cards header { font-size: 13px; }
+        .stats-cards { column-gap: 24px; }
     }
 
-    @media (max-width: 768px) {
-        .stats-tables {
-            flex-wrap: wrap;         /* stack: tables above, chart below */
-            max-height: none;
-            overflow-x: visible;
+    /* Keep all three top cards in ONE row on desktop down to 960px.
+       The first two cards take AT MOST half of the row (their tracks cap at
+       19rem and may shrink down to 0), while the chart keeps a minimum of
+       50% and takes the rest, so the chart always stays the widest block.
+       At the same time the grid maxes out the data columns at 19rem first
+       and gives the rest to the chart, so the transition at 1500px is
+       seamless. */
+    @media (max-width: 1499px) {
+        .stats-cards {
+            grid-template-columns: minmax(0, 19rem) minmax(0, 19rem) minmax(50%, 1fr);
         }
-        .stats-tables > table {
-            flex: 1 1 100%;
-            max-width: none;
+    }
+
+    /* Two data cards side by side, chart below spanning the full row
+       (below the width where three cards still fit comfortably). */
+    @media (max-width: 959px) {
+        .stats-cards { grid-template-columns: 1fr 1fr; }
+        .stats-cards .chart-card {
+            grid-column: 1 / -1;
+            height: 420px;
         }
-        .stats-tables > .card.chart-card {
-            flex: 1 1 100%;
-            min-width: 0;
-        }
-        .chart-container { min-height: 50vh; }
+    }
+
+    /* Single column below the width where two 1fr columns still fit the
+       widest nowrap table (2 x ~273px + gap + page padding ~ 650px). */
+    @media (max-width: 700px) {
+        .stats-cards { grid-template-columns: minmax(0, 1fr); }
+    }
+
+    /* ===== STRATEGY DESCRIPTION =====
+       This block is long prose/parameter text read like source code, so it
+       gets code-editor treatment:
+       - real programming fonts first (JetBrains Mono is installed on this
+         Linux box; Roboto Mono / Cascadia Mono / Consolas cover other
+         machines), never a bare `monospace` that lands on a thin bitmap face;
+       - weight 500 + 15px: the old 12px/400 Consolas->DejaVu fallback looked
+         hairline-thin and unreadable on Linux;
+       - line-height 1.7 and a measure capped at 120 characters, because
+         very long lines are what makes the eye lose its place. */
+    .strategy-details {
+        margin: 0 0 1rem 0;
+        max-width: 75rem;
+        font-size: 0.875rem;
+    }
+
+    .strategy-details summary {
+        cursor: pointer;
+        font-weight: 600;
+        line-height: 1.4;
+    }
+
+    .strategy-description {
+        margin: 0.5rem 0 0 0;
+        padding: 0.85rem 1.1rem;
+        background: #f6f8fa;
+        border: 1px solid #d1d5da;
+        border-radius: 3px;
+        font-family: "JetBrains Mono", "Roboto Mono", "Cascadia Mono",
+                     "Ubuntu Mono", "DejaVu Sans Mono", "Liberation Mono",
+                     Consolas, monospace;
+        font-size: 0.9375rem;
+        font-weight: 500;
+        line-height: 1.7;
+        letter-spacing: 0.005em;
+        color: #1f2328;
+        /* no programming ligatures: "->", "!=" etc. must stay literal here */
+        font-variant-ligatures: none;
+        font-feature-settings: "calt" 0;
+        /* body sets antialiased, which renders monospace thinner than needed */
+        -webkit-font-smoothing: auto;
+        tab-size: 4;
+        white-space: pre-wrap;
+        overflow-wrap: break-word;
+        max-width: 120ch;   /* 120 characters per line, code-editor style */
     }
 
     .returns-section {
         display: block;
         width: fit-content;
-        margin-bottom: 1rem;
+        /* No bottom margin: the "Trades" h4's margin-top alone sets the gap
+           (the same 24px that separates the top cards from "Returns"). */
+        margin-bottom: 0;
         max-width: 100%;
         overflow-x: auto;
+    }
+
+    /* Returns table dressed like the df2tables 'narrow' theme of the Trades
+       table (a plain pandas table, so the theme's dataTable-scoped CSS can't
+       reach it). Same palette, face, metrics and zebra/hover - values copied
+       from df2tables/themes.py NARROW_CSS, keep them in sync.
+       The per-cell border-left is dropped: it paints a seam through the
+       right-aligned numbers (the DataTables bundle resets it too). */
+    .returns-section table.pure-table-right {
+        --df2t-ink:#111; --df2t-ink2:#4b5563; --df2t-muted:#6b7280;
+        --df2t-head-border:#cbd5e1; --df2t-line:#e2e8f0;
+        --df2t-head:#eef0f4; --df2t-zebra:#f7f8fa; --df2t-hover:#e6f0ff;
+        font-family: "IBM Plex Sans Condensed", "Arial Narrow", sans-serif;
+        font-size: 12px;
+        line-height: 1.3;
+        letter-spacing: .01em;
+        font-variant-numeric: tabular-nums lining-nums;
+        font-feature-settings: "tnum" 1, "lnum" 1;
+        border-collapse: collapse;
+        border: none;
+        border-top: 1px solid var(--df2t-head-border);
+        border-bottom: 1px solid var(--df2t-head-border);
+    }
+
+    .returns-section table.pure-table-right thead th {
+        font-family: inherit;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--df2t-ink);
+        background: var(--df2t-head);
+        padding: calc(2px + var(--df2t-row-extra, 1px)) 5px;
+        border: none;
+        border-left: 1px solid var(--df2t-line);
+        border-bottom: 1px solid var(--df2t-head-border);
+        line-height: 16px;
+    }
+
+    .returns-section table.pure-table-right tbody th,
+    .returns-section table.pure-table-right tbody td {
+        font-size: 12.5px;
+        line-height: 16px;
+        padding: calc(2px + var(--df2t-row-extra, 1px)) 5px;
+        border: none;
+        border-top: 1px solid var(--df2t-line);
+        background: transparent;
+        color: var(--df2t-ink);
+        white-space: nowrap;
+    }
+
+    .returns-section table.pure-table-right tbody th { font-weight: 400; }
+
+    .returns-section table.pure-table-right tbody tr:first-child th,
+    .returns-section table.pure-table-right tbody tr:first-child td {
+        border-top: none;
+    }
+
+    .returns-section table.pure-table-right tbody tr:nth-child(even) th,
+    .returns-section table.pure-table-right tbody tr:nth-child(even) td {
+        background: var(--df2t-zebra);
+    }
+
+    .returns-section table.pure-table-right tbody tr:hover th,
+    .returns-section table.pure-table-right tbody tr:hover td {
+        background: var(--df2t-hover);
     }
 
     #pd_datatab_wrapper {
@@ -336,124 +593,61 @@ div.dt-container {
         <div class="top-row">
             <h4><!--[report_title-->
              Portfolio report <!--report_title]--></h4>
+            <!--[strategy_description--><!--strategy_description]-->
             <div class="pure-g">
                 <div class="pure-u-1-1">
                     <div class="card">
-                        <div class="stats-tables">
-                            <!--[basic_report-->
-                            <table style="" class="dataframe pure-table">
-                                <thead>
-                                    <tr style="text-align: right;">
-                                        <th>Metric</th>
-                                        <th>Value</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    <tr>
-                                        <td>Date Range:</td>
-                                        <td>2020-01-01 09:30:00:<br>
-                                        2022-12-30 09:30:09</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Total Return (%):</td>
-                                        <td><span class="positive">+13.01%</span></td>
-                                    </tr>
-                                    <tr>
-                                        <td>Ann. Ret. (%):</td>
-                                        <td>4.17%</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Max Drawdown:</td>
-                                        <td><span class="negative">-4.3%</span></td>
-                                    </tr>
-                                    <tr>
-                                        <td>Winning Ratio (%):</td>
-                                        <td>49.02%</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Max. Drawdown Start:</td>
-                                        <td>2020-03-09 09:30:00</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Net Profit:</td>
-                                        <td>13,008.24</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Total fees Paid:</td>
-                                        <td>2,900.76</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Starting Capital:</td>
-                                        <td>100,000.00</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Ending Capital:</td>
-                                        <td>113,008.24</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Number of Trades:</td>
-                                        <td>51</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Fees Rate (%):</td>
-                                        <td>0.15%</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Single Mode Enabled:</td>
-                                        <td>False</td>
-                                    </tr>
-                                </tbody>
-                            </table><!--basic_report]-->
+                        <div class="stats-cards">
+                            <section class="stats-card">
+                                <header>Metric<span>Value</span></header>
+                                <!--[basic_report-->
+                                <table>
+                                    <tbody>
+                                        <tr><th scope="row">Total return</th><td><span class="positive">+13.01%</span></td></tr>
+                                        <tr><th scope="row">Ann. ret.</th><td>4.17%</td></tr>
+                                        <tr><th scope="row">Max drawdown</th><td><span class="negative">-4.3%</span></td></tr>
+                                        <tr><th scope="row">Winning ratio</th><td>49.02%</td></tr>
+                                        <tr><th scope="row">Max DD start</th><td>2020-03-09</td></tr>
+                                        <tr><th scope="row">Net profit</th><td>13,008.24</td></tr>
+                                        <tr><th scope="row">Total fees paid</th><td>2,900.76</td></tr>
+                                        <tr><th scope="row">Starting capital</th><td>100,000.00</td></tr>
+                                        <tr><th scope="row">Ending capital</th><td>113,008.24</td></tr>
+                                        <tr><th scope="row">Number of trades</th><td>51</td></tr>
+                                        <tr><th scope="row">Fees rate</th><td>0.15%</td></tr>
+                                        <tr><th scope="row">Single mode enabled</th><td>False</td></tr>
+                                    </tbody>
+                                </table><!--basic_report]-->
+                            </section>
                             <!--[yearly_stats-->
                             <!--yearly_stats]-->
-                            <!--[trades_stats-->
-                            <table class="dataframe pure-table">
-                                <thead>
-                                    <tr style="text-align: right;">
-                                        <th>Trading Statistics</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    <tr>
-                                        <td>Avg profit: 771.4, Avg loss: -241.4</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Avg trade duration: 44d 7h 59m</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Longest profit streak: 5</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Longest loss streak: 6</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Total days: 456<br>
-                                        Trading days: 45 (10%)</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Max trades/day: 5</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Max trades/week: 5</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Avg trades/week: 0.7</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Avg trades/year: 25.5</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Avg profit/year: 6504.1</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Profit Factor: 3.07</td>
-                                    </tr>
-                                </tbody>
-                            </table><!--trades_stats]-->
-                            <!-- Equity Chart -->
-                            <div class="card chart-card">
-                                <div id="equityChart" class="chart-container"></div>
-                            </div>
+                            <section class="stats-card stats-scroll-card">
+                                <header>Trading statistics</header>
+                                <!--[trades_stats-->
+                                <table>
+                                    <tbody>
+                                        <tr><th scope="row">Total days</th><td>456</td></tr>
+                                        <tr><th scope="row">Trading days</th><td>45 (10%)</td></tr>
+                                        <tr><th scope="row">Avg profit</th><td>771.4</td></tr>
+                                        <tr><th scope="row">Avg loss</th><td>-241.4</td></tr>
+                                        <tr><th scope="row">Avg trade duration</th><td>44d 7h</td></tr>
+                                        <tr><th scope="row">Longest profit streak</th><td>5</td></tr>
+                                        <tr><th scope="row">Longest loss streak</th><td>6</td></tr>
+                                        <tr><th scope="row">Max trades/day</th><td>5</td></tr>
+                                        <tr><th scope="row">Max trades/week</th><td>5</td></tr>
+                                        <tr><th scope="row">Avg trades/week</th><td>0.7</td></tr>
+                                        <tr><th scope="row">Avg trades/year</th><td>25.5</td></tr>
+                                        <tr><th scope="row">Avg profit/year</th><td>6504.1</td></tr>
+                                        <tr><th scope="row">Profit factor</th><td>3.07</td></tr>
+                                    </tbody>
+                                </table><!--trades_stats]-->
+                            </section>
+                            <section class="stats-card chart-card">
+                                <header>Equity and drawdown<span><!--[period-->
+                                2020-01-01 &ndash; 2022-12-30 <!--period]--></span></header>
+                                <div class="plot">
+                                    <div id="equityChart" class="chart-container"></div>
+                                </div>
+                            </section>
                         </div>
                     </div>
                 </div>
@@ -497,7 +691,7 @@ div.dt-container {
                  its own DataTables assets via add_scripts=True). -->
 <!--trades]-->
         </div>        
- <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js" charset="utf-8"></script>
+ <script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js" charset="utf-8"></script>
 <script>
 
 
@@ -551,12 +745,11 @@ div.dt-container {
 
         const option = {
             animation: false,
-        
-            title: {
-                text: "Portfolio Equity Curve with Rolling Drawdown",
-                left: "5%", top: 8,
-                textStyle: { fontSize: 13, color: "#24292f", fontWeight: 600 }
-            },
+
+            // Card header carries the title now ("Equity and drawdown"), the
+            // in-chart one was dropped by the mockup; the face follows the
+            // report UI font.
+            textStyle: { fontFamily: "IBM Plex Sans, sans-serif" },
             // Synced crosshair across both grids
             axisPointer: { link: [{ xAxisIndex: "all" }] },
             tooltip: {
@@ -578,23 +771,24 @@ div.dt-container {
                 }
             },
             grid: [
-                { left: 80, right: 20, top: 60,   height: "52%" },
-                { left: 80, right: 20, top: "72%", height: "18%" }
+                { left: 68, right: 16, top: 16,   height: "56%" },
+                { left: 68, right: 16, top: "68%", height: "18%" }
             ],
             xAxis: [
                 { type: "time", gridIndex: 0,
                   axisLabel: { show: false }, axisTick: { show: false },
                   splitLine: { show: true, lineStyle: { color: "#e2e2e2" } } },
-                { type: "time", gridIndex: 1, name: "Date", nameLocation: "middle", nameGap: 28,
+                { type: "time", gridIndex: 1,
                   splitLine: { show: true, lineStyle: { color: "#e2e2e2" } } }
             ],
             yAxis: [
-                { type: "value", gridIndex: 0, name: "Portfolio Value ($)",
+                { type: "value", gridIndex: 0,
                   min: yMin - padding, max: yMax + padding,
                   scale: true, splitLine: { lineStyle: { color: "#e2e2e2" } },
                   axisLabel: { formatter: v => "$" + v.toLocaleString("en-US", {maximumFractionDigits: 0}) } },
-                { type: "value", gridIndex: 1, name: "Drawdown",
+                { type: "value", gridIndex: 1,
                   max: 0,   // drawdowns are always <= 0, keeps zero line pinned at top
+                  splitNumber: 2,
                   splitLine: { lineStyle: { color: "#e2e2e2" } },
                   axisLabel: { formatter: v => (v * 100).toFixed(1) + "%" } }
             ],
@@ -611,8 +805,8 @@ div.dt-container {
                     data: equityPairs,
                     showSymbol: false,
                     smooth: true,                          // Plotly shape:"spline"
-                    lineStyle: { color: "blue", width: 1 },
-                    areaStyle: { color: "rgba(63, 0, 255, 0.1)" },   // fill:"tozeroy"
+                    lineStyle: { color: "#0f62fe", width: 1 },
+                    areaStyle: { color: "rgba(15, 98, 254, 0.08)" },   // fill:"tozeroy"
                     sampling: "lttb"
                 },
                 {
@@ -621,8 +815,8 @@ div.dt-container {
                     xAxisIndex: 1, yAxisIndex: 1,
                     data: drawdownPairs,
                     showSymbol: false,
-                    lineStyle: { color: "#cd5c5c", width: 1 },
-                    areaStyle: { color: "rgba(255, 0, 0, 0.2)" },
+                    lineStyle: { color: "#da1e28", width: 1 },
+                    areaStyle: { color: "rgba(218, 30, 40, 0.12)" },
                     sampling: "lttb",
                     // Replaces the Plotly "Zero Line" scatter trace
                     markLine: {
@@ -637,6 +831,11 @@ div.dt-container {
 
         chart.setOption(option);
         window.addEventListener("resize", () => chart.resize());   // replaces responsive:true
+        // The chart sits in a flex/grid plot area now (the container changes
+        // with the card layout, not only with the window) - follow it.
+        if (window.ResizeObserver) {
+            new ResizeObserver(() => chart.resize()).observe(document.getElementById("equityChart"));
+        }
     }())
     </script>
 

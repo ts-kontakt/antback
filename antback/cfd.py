@@ -526,7 +526,11 @@ class CFDAccount:
         return total_equity
 
     def get_tradelist(self):
-        """Returns DataFrame of all trades."""
+        """Returns DataFrame of all trades.
+
+        Display order: the OPEN position first, then closed trades; each
+        block sorted newest -> oldest (close_date, then open_date).
+        """
         closed_trades = [trade_result(trade, self.fees) for trade in self.trades]
 
         open_trade_info = self.get_open_position()
@@ -534,15 +538,17 @@ class CFDAccount:
             [open_trade_info["open_trade"]] if open_trade_info["open_trade"] else []
         )
 
-        all_trades = closed_trades + open_trades
+        all_trades = open_trades + closed_trades
         if all_trades:
             df = pd.DataFrame(all_trades, columns=TradeResult._fields)
             # NOTE: was df["log_msg"].eq("open") - but trade_result() overwrites log_msg
             # to "*opened" for the open row (see trade_result, opened=True branch), so
             # that comparison never matched anything. Track source list membership instead.
-            df["is_open"] = [False] * len(closed_trades) + [True] * len(open_trades)
-            df = df.sort_values("close_date").reset_index(drop=True)
-            return df
+            df["is_open"] = [True] * len(open_trades) + [False] * len(closed_trades)
+            df = df.sort_values(
+                ["is_open", "close_date", "open_date"], ascending=[False, False, False]
+            )
+            return df.reset_index(drop=True)
         else:
             df = pd.DataFrame(columns=TradeResult._fields)
             df["is_open"] = pd.Series(dtype=bool)
@@ -708,10 +714,12 @@ class CFDAccount:
     def stats_trades(self):
         return utils.analyze_trades(self.get_tradelist(), show=False)
 
-    def full_report(self, kind="html", outfile="report.html", title="CFDAccount report"):
+    def full_report(self, kind="html", outfile="report.html", title="CFDAccount report",
+                    strategy_descr=None):
         if kind == "excel":
             return utils.excel_report(self, title=title)
-        return utils.html_report(self, outfile=outfile, title=title)
+        return utils.html_report(self, outfile=outfile, title=title,
+                                 strategy_descr=strategy_descr)
 
     def basic_report(self, show=True):
         return utils.summary(self, show=show)
